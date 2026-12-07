@@ -137,3 +137,105 @@ export async function apiFetchText(path) {
   }
   return await response.text();
 }
+
+export function apiUpload(path, formData, { onProgress, signal } = {}) {
+  const authToken = getStoredToken();
+
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    let settled = false;
+
+    const cleanup = () => {
+      if (signal && onAbort) {
+        signal.removeEventListener("abort", onAbort);
+      }
+    };
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const onAbort = () => {
+      xhr.abort();
+      const abortErr = new ApiError("Upload cancelled.", 0, { aborted: true });
+      abortErr.isAborted = true;
+      fail(abortErr);
+    };
+
+    if (signal) {
+      if (signal.aborted) {
+        const abortErr = new ApiError("Upload cancelled.", 0, { aborted: true });
+        abortErr.isAborted = true;
+        reject(abortErr);
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    xhr.open("POST", `${API_BASE_URL}${path}`);
+    if (authToken) {
+      xhr.setRequestHeader("Authorization", `Bearer ${authToken}`);
+    }
+
+    xhr.upload.onprogress = (event) => {
+      if (!onProgress) return;
+      const total = event.lengthComputable ? event.total : 0;
+      const percent =
+        total > 0 ? Math.min(99, Math.round((event.loaded / total) * 100)) : 0;
+      onProgress({
+        phase: "uploading",
+        loaded: event.loaded,
+        total,
+        percent,
+      });
+    };
+
+    xhr.upload.onload = () => {
+      if (!onProgress) return;
+      onProgress({
+        phase: "processing",
+        loaded: 1,
+        total: 1,
+        percent: 100,
+      });
+    };
+
+    xhr.onload = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      let data = null;
+      try {
+        data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch {
+        data = null;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(data);
+      } else {
+        const message = formatErrorDetail(data?.detail) || xhr.statusText;
+        reject(new ApiError(message, xhr.status, data));
+      }
+    };
+
+    xhr.onerror = () => {
+      fail(
+        new ApiError(
+          `Unable to reach the backend server at ${API_BASE_URL}. Please ensure the API server is running.`,
+          0
+        )
+      );
+    };
+
+    xhr.onabort = () => {
+      const abortErr = new ApiError("Upload cancelled.", 0, { aborted: true });
+      abortErr.isAborted = true;
+      fail(abortErr);
+    };
+
+    xhr.send(formData);
+  });
+}

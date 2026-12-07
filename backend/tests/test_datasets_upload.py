@@ -300,3 +300,48 @@ def test_download_dataset_csv_sanitized(client):
         client.get(f"/api/v1/datasets/{ds_id}/download", headers=bob["headers"]).status_code
         == 404
     )
+
+
+def test_xlsx_creates_fast_csv_cache_and_cleans_up_on_delete(client):
+    from app.services.storage_service import StorageService
+
+    auth = register_and_login(client, email="xlsx_cache@example.com")
+    rows = [["item", "qty", "price"]] + [[f"Item {i}", i, i * 1.5] for i in range(1, 26)]
+    xlsx_bytes = _make_xlsx_bytes(rows)
+
+    up = client.post(
+        "/api/v1/datasets/upload",
+        headers=auth["headers"],
+        files={
+            "file": (
+                "big.xlsx",
+                xlsx_bytes,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+    )
+    assert up.status_code == 201
+    ds_id = up.json()["id"]
+
+    storage = StorageService()
+    stored_files = [p.name for p in storage.base_dir.rglob("*") if p.is_file()]
+    assert any(name.endswith(".xlsx") for name in stored_files)
+    assert any(name.endswith(".xlsx.fast.csv") for name in stored_files)
+
+    # Preview returns 10 rows quickly from cache
+    detail = client.get(f"/api/v1/datasets/{ds_id}", headers=auth["headers"])
+    assert detail.status_code == 200
+    assert len(detail.json()["preview_rows"]) == 10
+
+    # Fallback streaming head reader when fast cache is missing
+    for p in storage.base_dir.rglob("*.fast.csv"):
+        p.unlink()
+    detail_fallback = client.get(f"/api/v1/datasets/{ds_id}", headers=auth["headers"])
+    assert detail_fallback.status_code == 200
+    assert len(detail_fallback.json()["preview_rows"]) == 10
+    assert detail_fallback.json()["preview_rows"][0]["item"] == "Item 1"
+
+    # Deleting dataset removes both .xlsx and any .fast.csv cache
+    assert client.delete(f"/api/v1/datasets/{ds_id}", headers=auth["headers"]).status_code == 200
+    remaining = [p for p in storage.base_dir.rglob("*") if p.is_file()]
+    assert remaining == []

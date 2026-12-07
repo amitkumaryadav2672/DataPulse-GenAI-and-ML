@@ -1,5 +1,6 @@
 import csv
 import io
+from itertools import islice
 from pathlib import Path
 import uuid
 import zipfile
@@ -238,7 +239,7 @@ def parse_and_validate_dataset(
     return df, ext
 
 
-def infer_column_type(series: pd.Series) -> str:
+def infer_column_type(series: pd.Series, unique_count: Optional[int] = None) -> str:
     """Infer a clear analytical column type from a pandas Series."""
     if pd.api.types.is_bool_dtype(series):
         return "boolean"
@@ -260,7 +261,8 @@ def infer_column_type(series: pd.Series) -> str:
         except Exception:
             pass
 
-        unique_ratio = non_null.nunique() / max(len(non_null), 1)
+        nunique_val = unique_count if unique_count is not None else int(non_null.nunique())
+        unique_ratio = nunique_val / max(len(non_null), 1)
         avg_len = sample.str.len().mean()
         if unique_ratio > 0.7 and avg_len > 30:
             return "text"
@@ -293,6 +295,11 @@ def dataframe_preview_rows(df: pd.DataFrame, limit: int = 10) -> List[Dict[str, 
     ]
 
 
+def fast_csv_cache_key(storage_key: str) -> str:
+    """Return the companion fast-read CSV cache key for an uploaded .xlsx file."""
+    return f"{storage_key}.fast.csv"
+
+
 def compute_column_basics(
     series: pd.Series, col_name: str, total_rows: int
 ) -> Dict[str, Any]:
@@ -301,7 +308,7 @@ def compute_column_basics(
     missing_pct = round((missing_count / max(total_rows, 1)) * 100.0, 2)
     unique_count = int(series.nunique(dropna=True))
     is_constant = unique_count <= 1
-    inferred_type = infer_column_type(series)
+    inferred_type = infer_column_type(series, unique_count=unique_count)
     is_potential_id = (
         unique_count == total_rows
         and missing_count == 0
@@ -342,9 +349,9 @@ def sync_dataset_columns(
             is_constant=basics["is_constant"],
             is_potential_id=basics["is_potential_id"],
         )
-        db.add(col)
         created.append(col)
 
+    db.add_all(created)
     return created
 
 
@@ -369,6 +376,14 @@ def create_dataset_from_upload(
         assert raw_bytes is not None
         storage_key = storage_svc.save_bytes(user.id, ext, raw_bytes)
         file_size = len(raw_bytes)
+
+    cache_key: Optional[str] = None
+    if ext == "xlsx":
+        candidate_cache = fast_csv_cache_key(storage_key)
+        storage_svc.save_text_at_key(
+            candidate_cache, lambda fh: df.to_csv(fh, index=False)
+        )
+        cache_key = candidate_cache
 
     clean_name = (dataset_name or "").strip() or filename.rsplit(".", 1)[0]
     row_count = int(len(df))
@@ -408,6 +423,8 @@ def create_dataset_from_upload(
     except Exception:
         db.rollback()
         storage_svc.delete_file(storage_key)
+        if cache_key is not None:
+            storage_svc.delete_file(cache_key)
         raise
 
     db.refresh(dataset)
@@ -473,6 +490,53 @@ def resolve_dataset_version(
     return v1
 
 
+def _read_xlsx_head(
+    file_path: Path, nrows: int, expected_cols: int
+) -> pd.DataFrame:
+    """Stream only the header and first N rows of an .xlsx file without loading the full workbook."""
+    wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
+    try:
+        ws = wb.active
+        if ws is None:
+            raise DatasetValidationError("Excel workbook contains no active worksheet.")
+        row_iter = ws.iter_rows(values_only=True)
+        try:
+            raw_headers = list(next(row_iter))
+        except StopIteration as exc:
+            raise DatasetValidationError("Excel worksheet is empty.") from exc
+
+        while raw_headers and raw_headers[-1] is None:
+            raw_headers.pop()
+        col_count = expected_cols or len(raw_headers)
+        headers = [
+            str(h).strip() if h is not None else f"col_{idx}"
+            for idx, h in enumerate(raw_headers[:col_count])
+        ]
+        rows: List[List[Any]] = []
+        for row in islice(row_iter, nrows):
+            trimmed = list(row[:col_count])
+            if len(trimmed) < col_count:
+                trimmed.extend([None] * (col_count - len(trimmed)))
+            rows.append(trimmed)
+        return pd.DataFrame(rows, columns=headers)
+    finally:
+        wb.close()
+
+
+def _read_csv_from_storage(
+    storage_svc: StorageService, storage_key: str, nrows: int | None = None
+) -> pd.DataFrame:
+    if nrows is not None:
+        raw_bytes = storage_svc.read_head_bytes(
+            storage_key, max_lines=max((nrows + 1) * 3, 50)
+        )
+        text = _decode_csv_bytes(raw_bytes)
+        return pd.read_csv(io.StringIO(text), nrows=nrows)
+    file_path = storage_svc.get_existing_path(storage_key)
+    enc = _detect_csv_encoding(file_path)
+    return pd.read_csv(file_path, encoding=enc)
+
+
 def load_dataset_dataframe(
     dataset: Dataset,
     storage: StorageService | None = None,
@@ -486,18 +550,24 @@ def load_dataset_dataframe(
     expected_cols = version.column_count if version is not None else dataset.column_count
 
     if target_format == "csv":
-        if nrows is not None:
-            raw_bytes = storage_svc.read_head_bytes(
-                target_key, max_lines=max((nrows + 1) * 3, 50)
-            )
-        else:
-            raw_bytes = storage_svc.read_bytes(target_key)
-        text = _decode_csv_bytes(raw_bytes)
-        df = pd.read_csv(io.StringIO(text), nrows=nrows)
+        df = _read_csv_from_storage(storage_svc, target_key, nrows=nrows)
     elif target_format == "xlsx":
-        raw_bytes = storage_svc.read_bytes(target_key)
-        df = pd.read_excel(io.BytesIO(raw_bytes), engine="openpyxl", nrows=nrows)
-        df = df.iloc[:, :expected_cols]
+        cache_key = fast_csv_cache_key(target_key)
+        if storage_svc.exists(cache_key):
+            df = _read_csv_from_storage(storage_svc, cache_key, nrows=nrows)
+        else:
+            xlsx_path = storage_svc.get_existing_path(target_key)
+            if nrows is not None:
+                df = _read_xlsx_head(xlsx_path, nrows=nrows, expected_cols=expected_cols)
+            else:
+                df = pd.read_excel(xlsx_path, engine="openpyxl")
+                df = df.iloc[:, :expected_cols]
+                try:
+                    storage_svc.save_text_at_key(
+                        cache_key, lambda fh: df.to_csv(fh, index=False)
+                    )
+                except Exception:
+                    pass
     else:
         raise DatasetValidationError(f"Unsupported stored format: {target_format}")
 
@@ -508,6 +578,14 @@ def load_dataset_dataframe(
     ):
         df.columns = [c.column_name for c in dataset.columns]
     return df
+
+
+def _expand_storage_keys_with_caches(keys: Set[str]) -> Set[str]:
+    expanded = set(keys)
+    for k in keys:
+        if k.lower().endswith(".xlsx"):
+            expanded.add(fast_csv_cache_key(k))
+    return expanded
 
 
 def collect_dataset_storage_keys(db: Session, dataset: Dataset) -> Set[str]:
@@ -529,7 +607,7 @@ def collect_dataset_storage_keys(db: Session, dataset: Dataset) -> Set[str]:
 
     reports = db.query(Report.storage_key).filter(Report.dataset_id == dataset.id).all()
     keys.update(row[0] for row in reports)
-    return keys
+    return _expand_storage_keys_with_caches(keys)
 
 
 def collect_user_storage_keys(db: Session, user_id: uuid.UUID) -> Set[str]:
@@ -564,7 +642,7 @@ def collect_user_storage_keys(db: Session, user_id: uuid.UUID) -> Set[str]:
 
     reports = db.query(Report.storage_key).filter(Report.user_id == user_id).all()
     keys.update(row[0] for row in reports)
-    return keys
+    return _expand_storage_keys_with_caches(keys)
 
 
 def delete_dataset_record(

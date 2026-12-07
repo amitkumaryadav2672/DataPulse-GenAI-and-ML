@@ -1,3 +1,4 @@
+import io
 import os
 from pathlib import Path
 import shutil
@@ -21,16 +22,22 @@ class StorageService:
             raise ValueError("Invalid storage key path.")
         return candidate
 
-    def _write_atomically(
+    def exists(self, storage_key: str) -> bool:
+        return self._resolve_key(storage_key).exists()
+
+    def get_existing_path(self, storage_key: str) -> Path:
+        target = self._resolve_key(storage_key)
+        if not target.exists():
+            raise FileNotFoundError(f"Stored file not found for key: {storage_key}")
+        return target
+
+    def _write_path_atomically(
         self,
-        user_id: uuid.UUID,
+        target: Path,
         extension: str,
-        category: str,
         writer_fn,
-    ) -> str:
-        ext = extension.lstrip(".").lower()
-        key = f"{user_id}/{category}/{uuid.uuid4()}.{ext}"
-        target = self._resolve_key(key)
+    ) -> None:
+        ext = extension.lstrip(".").lower() or "tmp"
         target.parent.mkdir(parents=True, exist_ok=True)
 
         tmp_path: str | None = None
@@ -48,7 +55,34 @@ class StorageService:
             if tmp_path is not None and os.path.exists(tmp_path):
                 os.unlink(tmp_path)
 
+    def _write_atomically(
+        self,
+        user_id: uuid.UUID,
+        extension: str,
+        category: str,
+        writer_fn,
+    ) -> str:
+        ext = extension.lstrip(".").lower()
+        key = f"{user_id}/{category}/{uuid.uuid4()}.{ext}"
+        target = self._resolve_key(key)
+        self._write_path_atomically(target, ext, writer_fn)
         return key
+
+    def save_text_at_key(self, storage_key: str, writer_fn) -> str:
+        """Atomically stream UTF-8 text into a deterministic storage key."""
+        target = self._resolve_key(storage_key)
+        ext = target.suffix.lstrip(".").lower() or "txt"
+
+        def _binary_wrapper(fh) -> None:
+            text_fh = io.TextIOWrapper(fh, encoding="utf-8", newline="")
+            try:
+                writer_fn(text_fh)
+                text_fh.flush()
+            finally:
+                text_fh.detach()
+
+        self._write_path_atomically(target, ext, _binary_wrapper)
+        return storage_key
 
     def save_bytes(
         self,

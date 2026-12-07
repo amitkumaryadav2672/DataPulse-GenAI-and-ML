@@ -1033,3 +1033,71 @@ th {
     grid-template-columns: 1fr;
   }
 }
+
+/* Upload Progress & Large-File Advisory */
+.upload-tip {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: rgba(37, 99, 235, 0.08);
+  border: 1px solid rgba(37, 99, 235, 0.22);
+  color: var(--text);
+  font-size: 0.85rem;
+}
+
+.upload-progress-box {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+}
+
+.upload-progress-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.upload-progress-label {
+  font-size: 0.86rem;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.upload-progress-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.upload-progress-fill {
+  height: 100%;
+  background: var(--primary);
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
+.upload-progress-fill.indeterminate {
+  background: linear-gradient(
+    90deg,
+    var(--primary) 0%,
+    #60a5fa 50%,
+    var(--primary) 100%
+  );
+  background-size: 200% 100%;
+  animation: dp-progress-shimmer 1.2s linear infinite;
+}
+
+@keyframes dp-progress-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}

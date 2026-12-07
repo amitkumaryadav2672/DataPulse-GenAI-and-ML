@@ -129,4 +129,65 @@ describe("DataPulse UI Upgrades", () => {
     );
     expect(normalizeApiBaseUrl("")).toBe("http://localhost:8000/api/v1");
   });
+
+  it("shows large Excel advisory and live upload progress with cancel support", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(() =>
+      mockJsonResponse({ items: [], total: 0, limit: 50, offset: 0 })
+    );
+
+    const OriginalXHR = globalThis.XMLHttpRequest;
+    let capturedXhr = null;
+    class MockXHR {
+      constructor() {
+        this.upload = {};
+        this.status = 0;
+        this.responseText = "";
+        capturedXhr = this;
+      }
+      open() {}
+      setRequestHeader() {}
+      send() {
+        if (this.upload.onprogress) {
+          this.upload.onprogress({
+            lengthComputable: true,
+            loaded: 3 * 1024 * 1024,
+            total: 6 * 1024 * 1024,
+          });
+        }
+      }
+      abort() {
+        if (this.onabort) this.onabort();
+      }
+    }
+    globalThis.XMLHttpRequest = MockXHR;
+
+    try {
+      render(
+        <MemoryRouter>
+          <DatasetsPage />
+        </MemoryRouter>
+      );
+
+      const input = await screen.findByLabelText(/CSV or Excel \(\.xlsx\) File/i);
+      const largeExcel = new File([new Uint8Array(6 * 1024 * 1024)], "big.xlsx", {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
+      fireEvent.change(input, { target: { files: [largeExcel] } });
+
+      expect(screen.getByText(/Large Excel file/i)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: /Upload Dataset/i }));
+      expect(await screen.findByRole("progressbar")).toHaveAttribute(
+        "aria-valuenow",
+        "50"
+      );
+      expect(screen.getByText(/Uploading file\.\.\. 50%/i)).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: /Cancel/i }));
+      expect(capturedXhr).not.toBeNull();
+      expect(await screen.findByText(/Upload cancelled\./i)).toBeInTheDocument();
+    } finally {
+      globalThis.XMLHttpRequest = OriginalXHR;
+    }
+  });
 });

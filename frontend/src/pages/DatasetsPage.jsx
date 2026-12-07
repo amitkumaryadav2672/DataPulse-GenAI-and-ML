@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, FileSpreadsheet, UploadCloud } from "lucide-react";
-import { apiDownload, apiRequest } from "../api/client";
+import { apiDownload, apiRequest, apiUpload } from "../api/client";
 import {
   ConfirmModal,
   EmptyState,
@@ -28,8 +28,11 @@ export function DatasetsPage() {
   const [selectedFile, setSelectedFile] = useState(null);
   const [datasetName, setDatasetName] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [dragging, setDragging] = useState(false);
   const fileInputRef = useRef(null);
+  const uploadAbortRef = useRef(null);
 
   // Detail preview state
   const [detail, setDetail] = useState(null);
@@ -38,6 +41,24 @@ export function DatasetsPage() {
   // Delete confirmation modal state
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => {
+    if (!uploading) {
+      setElapsedSec(0);
+      return undefined;
+    }
+    const startedAt = Date.now();
+    const timer = setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [uploading]);
+
+  useEffect(() => {
+    return () => {
+      uploadAbortRef.current?.abort();
+    };
+  }, []);
 
   const fetchDatasets = useCallback(async () => {
     setLoading(true);
@@ -111,12 +132,26 @@ export function DatasetsPage() {
       formData.append("name", datasetName.trim());
     }
 
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
     setUploading(true);
+    setUploadProgress({
+      phase: "uploading",
+      loaded: 0,
+      total: selectedFile.size,
+      percent: 0,
+    });
+
     try {
-      const created = await apiRequest("/datasets/upload", {
-        method: "POST",
-        body: formData,
-        isFormData: true,
+      const created = await apiUpload("/datasets/upload", formData, {
+        signal: controller.signal,
+        onProgress: (progress) => setUploadProgress(progress),
+      });
+      setUploadProgress({
+        phase: "preview",
+        loaded: selectedFile.size,
+        total: selectedFile.size,
+        percent: 100,
       });
       setSuccess(
         `Uploaded "${created.name}" (${created.row_count.toLocaleString()} rows, ${created.column_count} columns).`
@@ -127,10 +162,20 @@ export function DatasetsPage() {
       await fetchDatasets();
       await handleInspect(created.id);
     } catch (err) {
-      setError(err.message || "Dataset upload failed.");
+      if (err?.isAborted) {
+        setError("Upload cancelled.");
+      } else {
+        setError(err.message || "Dataset upload failed.");
+      }
     } finally {
+      uploadAbortRef.current = null;
       setUploading(false);
+      setUploadProgress(null);
     }
+  };
+
+  const handleCancelUpload = () => {
+    uploadAbortRef.current?.abort();
   };
 
   const handleInspect = async (datasetId) => {
@@ -254,9 +299,68 @@ export function DatasetsPage() {
             </div>
 
             <button type="submit" className="btn btn-primary" disabled={uploading}>
-              {uploading ? "Validating & Uploading..." : "Upload Dataset"}
+              {uploading
+                ? uploadProgress?.phase === "processing"
+                  ? `Processing on server (${elapsedSec}s)...`
+                  : uploadProgress?.phase === "preview"
+                  ? "Loading preview..."
+                  : `Uploading ${uploadProgress?.percent ?? 0}%...`
+                : "Upload Dataset"}
             </button>
           </div>
+
+          {selectedFile &&
+            selectedFile.name.toLowerCase().endsWith(".xlsx") &&
+            selectedFile.size > 5 * 1024 * 1024 &&
+            !uploading && (
+              <div className="upload-tip">
+                Large Excel file ({formatBytes(selectedFile.size)}): server parsing
+                may take 15–60s on first upload. Downstream profiling, ML, and
+                queries will use a fast cached copy automatically. For even faster
+                uploads, export as <code>.csv</code>.
+              </div>
+            )}
+
+          {uploading && uploadProgress && (
+            <div className="upload-progress-box" aria-live="polite">
+              <div className="upload-progress-header">
+                <span className="upload-progress-label">
+                  {uploadProgress.phase === "processing"
+                    ? `File uploaded (100%). Validating & indexing rows on server... (${elapsedSec}s)`
+                    : uploadProgress.phase === "preview"
+                    ? "Loading dataset preview..."
+                    : `Uploading file... ${uploadProgress.percent}% (${formatBytes(
+                        uploadProgress.loaded
+                      )} / ${formatBytes(
+                        uploadProgress.total || selectedFile?.size || 0
+                      )})`}
+                </span>
+                {uploadProgress.phase !== "preview" && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={handleCancelUpload}
+                  >
+                    Cancel
+                  </button>
+                )}
+              </div>
+              <div
+                className="upload-progress-track"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={uploadProgress.percent}
+              >
+                <div
+                  className={`upload-progress-fill${
+                    uploadProgress.phase === "processing" ? " indeterminate" : ""
+                  }`}
+                  style={{ width: `${uploadProgress.percent}%` }}
+                />
+              </div>
+            </div>
+          )}
         </form>
       </div>
 
