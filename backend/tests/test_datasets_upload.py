@@ -347,7 +347,7 @@ def test_xlsx_creates_fast_csv_cache_and_cleans_up_on_delete(client):
     assert remaining == []
 
 
-def test_missing_storage_file_returns_clear_404(client):
+def test_missing_storage_file_returns_clear_404_on_profile(client):
     from app.services.storage_service import StorageService
 
     auth = register_and_login(client, email="missing_disk@example.com")
@@ -359,7 +359,7 @@ def test_missing_storage_file_returns_clear_404(client):
     assert up.status_code == 201
     ds_id = up.json()["id"]
 
-    # Simulate ephemeral container restart wiping storage files
+    # Simulate ephemeral container disk reset wiping stored files while DB metadata remains
     storage = StorageService()
     for p in storage.base_dir.rglob("*"):
         if p.is_file():

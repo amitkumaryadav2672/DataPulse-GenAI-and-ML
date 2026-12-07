@@ -81,9 +81,9 @@ async def database_operational_error_handler(request: Request, exc: OperationalE
 
 
 @app.exception_handler(FileNotFoundError)
-async def missing_storage_file_handler(request: Request, exc: FileNotFoundError):
+async def stored_file_missing_handler(request: Request, exc: FileNotFoundError):
     logger.warning(
-        "Missing stored file on %s %s: %s",
+        "Stored dataset file missing on %s %s: %s",
         request.method,
         request.url.path,
         exc,
@@ -92,8 +92,8 @@ async def missing_storage_file_handler(request: Request, exc: FileNotFoundError)
         status_code=404,
         content={
             "detail": (
-                "Dataset file is no longer available on temporary server storage "
-                "(it may have been cleared during a server restart). Please re-upload the dataset."
+                "Dataset file is missing from server storage (temporary free-tier "
+                "storage resets on redeploy). Please delete and re-upload this dataset."
             )
         },
     )

@@ -47,7 +47,9 @@ def _compute_column_profile(series: pd.Series, col_name: str, total_rows: int) -
             numeric_raw = pd.to_numeric(non_null, errors="coerce").dropna()
         inf_mask = np.isinf(numeric_raw) if not numeric_raw.empty else None
         inf_count = int(inf_mask.sum()) if inf_mask is not None else 0
-        numeric_vals = numeric_raw[~inf_mask] if inf_count > 0 and inf_mask is not None else numeric_raw
+        numeric_vals = (
+            numeric_raw[~inf_mask] if inf_count > 0 and inf_mask is not None else numeric_raw
+        )
         if not numeric_vals.empty:
             q1 = float(numeric_vals.quantile(0.25))
             q3 = float(numeric_vals.quantile(0.75))
@@ -118,8 +120,10 @@ def _compute_column_profile(series: pd.Series, col_name: str, total_rows: int) -
             vc_all = non_null.astype(str).value_counts()
             vc = vc_all.head(5)
             raw_unique = int(len(vc_all))
-            norm_unique = int(
-                vc_all.index.to_series().str.strip().str.lower().nunique()
+            norm_unique = (
+                int(vc_all.index.to_series().str.strip().str.lower().nunique())
+                if raw_unique > 0
+                else 0
             )
             inconsistent_variants = max(0, raw_unique - norm_unique)
             high_cardinality = (
@@ -507,6 +511,8 @@ def analyze_dataframe_profile(df: pd.DataFrame) -> Dict[str, Any]:
         df, column_profiles
     )
     correlations = _compute_correlations(df, column_profiles)
+    if total_rows >= 50_000:
+        gc.collect()
     recommendations = _build_recommendations(total_rows, column_profiles)
 
     total_missing = sum(int(c.get("missing_count", 0)) for c in column_profiles)
@@ -641,8 +647,6 @@ def get_or_compute_profile(
 
     df = load_dataset_dataframe(dataset, storage=storage, version=version)
     computed = analyze_dataframe_profile(df)
-    del df
-    gc.collect()
 
     # Update DatasetColumn stats_json if profiling the active version
     if version.is_active:

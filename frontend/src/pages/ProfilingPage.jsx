@@ -30,7 +30,7 @@ export function ProfilingPage() {
   const [chartResult, setChartResult] = useState(null);
   const [analyzing, setAnalyzing] = useState(false);
 
-  const loadAutoInsights = useCallback(async (dsId, verId, cols) => {
+  const loadAutoInsights = useCallback(async (dsId, verId, cols, rowCount = 0) => {
     setAutoGroupChart(null);
     setAutoTrendChart(null);
     const cat = cols.find(
@@ -45,44 +45,47 @@ export function ProfilingPage() {
     );
     const dt = cols.find((c) => c.inferred_type === "datetime" && !c.is_constant);
 
-    const tasks = [];
-    if (cat && num) {
-      tasks.push(
-        apiRequest(`/datasets/${dsId}/workbench/analyze`, {
-          method: "POST",
-          body: {
-            version_id: verId || null,
-            analysis_type: "groupby",
-            group_by: cat.column_name,
-            metric: num.column_name,
-            aggregation: "sum",
-            limit: 8,
-          },
-        })
-          .then((res) => setAutoGroupChart(res))
-          .catch(() => setAutoGroupChart(null))
-      );
-    }
-    if (dt && num) {
-      tasks.push(
-        apiRequest(`/datasets/${dsId}/workbench/analyze`, {
-          method: "POST",
-          body: {
-            version_id: verId || null,
-            analysis_type: "trend",
-            date_column: dt.column_name,
-            metric: num.column_name,
-            aggregation: "sum",
-            frequency: "M",
-            limit: 24,
-          },
-        })
-          .then((res) => setAutoTrendChart(res))
-          .catch(() => setAutoTrendChart(null))
-      );
-    }
-    if (tasks.length > 0) {
-      await Promise.all(tasks);
+    const runGroup = () =>
+      cat && num
+        ? apiRequest(`/datasets/${dsId}/workbench/analyze`, {
+            method: "POST",
+            body: {
+              version_id: verId || null,
+              analysis_type: "groupby",
+              group_by: cat.column_name,
+              metric: num.column_name,
+              aggregation: "sum",
+              limit: 8,
+            },
+          })
+            .then((res) => setAutoGroupChart(res))
+            .catch(() => setAutoGroupChart(null))
+        : Promise.resolve();
+
+    const runTrend = () =>
+      dt && num
+        ? apiRequest(`/datasets/${dsId}/workbench/analyze`, {
+            method: "POST",
+            body: {
+              version_id: verId || null,
+              analysis_type: "trend",
+              date_column: dt.column_name,
+              metric: num.column_name,
+              aggregation: "sum",
+              frequency: "M",
+              limit: 24,
+            },
+          })
+            .then((res) => setAutoTrendChart(res))
+            .catch(() => setAutoTrendChart(null))
+        : Promise.resolve();
+
+    // Run sequentially on large datasets to avoid loading two DataFrames into RAM at once
+    if (rowCount > 50000) {
+      await runGroup();
+      await runTrend();
+    } else {
+      await Promise.all([runGroup(), runTrend()]);
     }
   }, []);
 
@@ -112,7 +115,7 @@ export function ProfilingPage() {
         setSelectedColName((prev) =>
           cols.some((c) => c.column_name === prev) ? prev : cols[0]?.column_name || ""
         );
-        loadAutoInsights(dsId, data.version.id, cols);
+        loadAutoInsights(dsId, data.version.id, cols, data.summary?.row_count || 0);
       } catch (err) {
         setError(err.message || "Failed to load dataset profile.");
       } finally {
