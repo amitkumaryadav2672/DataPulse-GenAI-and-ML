@@ -3,6 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { DatasetsPage } from "../pages/DatasetsPage";
 import { ModelPredictionCard } from "../components/ml/ModelPredictionCard";
+import { normalizeApiBaseUrl } from "../api/client";
 
 function mockJsonResponse(body, status = 200) {
   return Promise.resolve({
@@ -114,5 +115,18 @@ describe("DataPulse UI Upgrades", () => {
 
     expect(onSubmit).toHaveBeenCalledTimes(1);
     expect(onSubmit.mock.calls[0][1]).toEqual([{ prod_code: "001", qty: 12 }]);
+  });
+
+  it("normalizes VITE_API_BASE_URL with or without trailing slash and /api/v1", () => {
+    expect(normalizeApiBaseUrl("https://datapulse-db.onrender.com/")).toBe(
+      "https://datapulse-db.onrender.com/api/v1"
+    );
+    expect(normalizeApiBaseUrl("https://datapulse-db.onrender.com")).toBe(
+      "https://datapulse-db.onrender.com/api/v1"
+    );
+    expect(normalizeApiBaseUrl("https://datapulse-db.onrender.com/api/v1/")).toBe(
+      "https://datapulse-db.onrender.com/api/v1"
+    );
+    expect(normalizeApiBaseUrl("")).toBe("http://localhost:8000/api/v1");
   });
 });
