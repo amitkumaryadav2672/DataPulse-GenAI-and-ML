@@ -80,6 +80,25 @@ async def database_operational_error_handler(request: Request, exc: OperationalE
     )
 
 
+@app.exception_handler(FileNotFoundError)
+async def missing_storage_file_handler(request: Request, exc: FileNotFoundError):
+    logger.warning(
+        "Missing stored file on %s %s: %s",
+        request.method,
+        request.url.path,
+        exc,
+    )
+    return JSONResponse(
+        status_code=404,
+        content={
+            "detail": (
+                "Dataset file is no longer available on temporary server storage "
+                "(it may have been cleared during a server restart). Please re-upload the dataset."
+            )
+        },
+    )
+
+
 @app.exception_handler(Exception)
 async def safe_unhandled_exception_handler(request: Request, exc: Exception):
     logger.exception("Unhandled error on %s %s", request.method, request.url.path)

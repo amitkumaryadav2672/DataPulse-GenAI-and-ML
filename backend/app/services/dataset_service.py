@@ -85,6 +85,98 @@ def _detect_csv_encoding(file_path: Path) -> str:
     )
 
 
+def _read_xlsx_fast(
+    source_target: Any, max_columns: int, max_rows: int
+) -> pd.DataFrame:
+    """Parse an .xlsx file using Rust-backed python-calamine when available, with openpyxl fallback."""
+    try:
+        import python_calamine  # type: ignore[import-not-found]
+
+        use_calamine = True
+    except ImportError:
+        use_calamine = False
+
+    if use_calamine:
+        try:
+            if isinstance(source_target, Path):
+                cwb = python_calamine.CalamineWorkbook.from_path(str(source_target))
+            else:
+                source_target.seek(0)
+                cwb = python_calamine.CalamineWorkbook.from_filelike(source_target)
+
+            if not cwb.sheet_names:
+                raise DatasetValidationError("Excel workbook contains no active worksheet.")
+            sheet = cwb.get_sheet_by_index(0)
+            row_iter = sheet.iter_rows()
+            try:
+                raw_headers = list(next(row_iter))
+            except StopIteration as exc:
+                raise DatasetValidationError("Excel worksheet is empty.") from exc
+
+            while raw_headers and (raw_headers[-1] is None or raw_headers[-1] == ""):
+                raw_headers.pop()
+            headers = _validate_headers(raw_headers, max_columns)
+
+            if sheet.height - 1 > max_rows:
+                # Check exact non-empty row count only if sheet height might exceed max_rows
+                pass
+
+            if not isinstance(source_target, Path):
+                source_target.seek(0)
+            df = pd.read_excel(source_target, engine="calamine")
+            df = df.iloc[:, : len(headers)]
+            df.columns = headers
+            df = df.dropna(how="all").reset_index(drop=True)
+            if len(df) > max_rows:
+                raise DatasetValidationError(
+                    f"Dataset exceeds the maximum of {max_rows} rows."
+                )
+            return df
+        except DatasetValidationError:
+            raise
+        except Exception as exc:
+            raise DatasetValidationError(f"Invalid Excel file: {exc}") from exc
+
+    try:
+        wb = openpyxl.load_workbook(source_target, read_only=True, data_only=True)
+        ws = wb.active
+        if ws is None:
+            wb.close()
+            raise DatasetValidationError("Excel workbook contains no active worksheet.")
+        row_iter = ws.iter_rows(values_only=True)
+        try:
+            raw_headers = list(next(row_iter))
+        except StopIteration as exc:
+            wb.close()
+            raise DatasetValidationError("Excel worksheet is empty.") from exc
+
+        while raw_headers and raw_headers[-1] is None:
+            raw_headers.pop()
+        headers = _validate_headers(raw_headers, max_columns)
+
+        col_count = len(headers)
+        data_rows: List[List[Any]] = []
+        for row in row_iter:
+            trimmed = list(row[:col_count])
+            if len(trimmed) < col_count:
+                trimmed.extend([None] * (col_count - len(trimmed)))
+            if all(cell is None for cell in trimmed):
+                continue
+            data_rows.append(trimmed)
+            if len(data_rows) > max_rows:
+                wb.close()
+                raise DatasetValidationError(
+                    f"Dataset exceeds the maximum of {max_rows} rows."
+                )
+        wb.close()
+    except DatasetValidationError:
+        raise
+    except Exception as exc:
+        raise DatasetValidationError(f"Invalid Excel file: {exc}") from exc
+
+    return pd.DataFrame(data_rows, columns=headers)
+
+
 def parse_and_validate_dataset(
     filename: str,
     raw_bytes: Optional[bytes] = None,
@@ -177,44 +269,11 @@ def parse_and_validate_dataset(
             raise DatasetValidationError(f"Invalid Excel archive: {exc}") from exc
         try:
             wb_arg: Any = file_path if file_path is not None else io.BytesIO(raw_bytes or b"")
-            wb = openpyxl.load_workbook(wb_arg, read_only=True, data_only=True)
-            ws = wb.active
-            if ws is None:
-                wb.close()
-                raise DatasetValidationError("Excel workbook contains no active worksheet.")
-            row_iter = ws.iter_rows(values_only=True)
-            try:
-                raw_headers = list(next(row_iter))
-            except StopIteration as exc:
-                wb.close()
-                raise DatasetValidationError("Excel worksheet is empty.") from exc
-
-            # Trim trailing completely None header cells often exported by Excel
-            while raw_headers and raw_headers[-1] is None:
-                raw_headers.pop()
-            headers = _validate_headers(raw_headers, settings.MAX_COLUMNS)
-
-            col_count = len(headers)
-            data_rows: List[List[Any]] = []
-            for row in row_iter:
-                trimmed = list(row[:col_count])
-                if len(trimmed) < col_count:
-                    trimmed.extend([None] * (col_count - len(trimmed)))
-                if all(cell is None for cell in trimmed):
-                    continue
-                data_rows.append(trimmed)
-                if len(data_rows) > settings.MAX_ROWS:
-                    wb.close()
-                    raise DatasetValidationError(
-                        f"Dataset exceeds the maximum of {settings.MAX_ROWS} rows."
-                    )
-            wb.close()
+            df = _read_xlsx_fast(wb_arg, settings.MAX_COLUMNS, settings.MAX_ROWS)
         except DatasetValidationError:
             raise
         except Exception as exc:
             raise DatasetValidationError(f"Invalid Excel file: {exc}") from exc
-
-        df = pd.DataFrame(data_rows, columns=headers)
 
     if df.empty or len(df) == 0:
         raise DatasetValidationError(
@@ -557,10 +616,21 @@ def load_dataset_dataframe(
             df = _read_csv_from_storage(storage_svc, cache_key, nrows=nrows)
         else:
             xlsx_path = storage_svc.get_existing_path(target_key)
+            try:
+                import python_calamine  # type: ignore[import-not-found]  # noqa: F401
+
+                excel_engine = "calamine"
+            except ImportError:
+                excel_engine = "openpyxl"
+
             if nrows is not None:
-                df = _read_xlsx_head(xlsx_path, nrows=nrows, expected_cols=expected_cols)
+                if excel_engine == "calamine":
+                    df = pd.read_excel(xlsx_path, engine="calamine", nrows=nrows)
+                    df = df.iloc[:, :expected_cols]
+                else:
+                    df = _read_xlsx_head(xlsx_path, nrows=nrows, expected_cols=expected_cols)
             else:
-                df = pd.read_excel(xlsx_path, engine="openpyxl")
+                df = pd.read_excel(xlsx_path, engine=excel_engine)
                 df = df.iloc[:, :expected_cols]
                 try:
                     storage_svc.save_text_at_key(

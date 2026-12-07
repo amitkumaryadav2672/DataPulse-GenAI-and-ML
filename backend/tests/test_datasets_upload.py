@@ -345,3 +345,26 @@ def test_xlsx_creates_fast_csv_cache_and_cleans_up_on_delete(client):
     assert client.delete(f"/api/v1/datasets/{ds_id}", headers=auth["headers"]).status_code == 200
     remaining = [p for p in storage.base_dir.rglob("*") if p.is_file()]
     assert remaining == []
+
+
+def test_missing_storage_file_returns_clear_404(client):
+    from app.services.storage_service import StorageService
+
+    auth = register_and_login(client, email="missing_disk@example.com")
+    up = client.post(
+        "/api/v1/datasets/upload",
+        headers=auth["headers"],
+        files={"file": ("gone.csv", b"a,b\n1,2\n3,4\n", "text/csv")},
+    )
+    assert up.status_code == 201
+    ds_id = up.json()["id"]
+
+    # Simulate ephemeral container restart wiping storage files
+    storage = StorageService()
+    for p in storage.base_dir.rglob("*"):
+        if p.is_file():
+            p.unlink()
+
+    prof = client.get(f"/api/v1/datasets/{ds_id}/profile", headers=auth["headers"])
+    assert prof.status_code == 404
+    assert "re-upload" in prof.json()["detail"].lower()

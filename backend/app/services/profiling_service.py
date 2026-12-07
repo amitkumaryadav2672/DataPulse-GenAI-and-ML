@@ -1,3 +1,4 @@
+import gc
 import math
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -40,9 +41,13 @@ def _compute_column_profile(series: pd.Series, col_name: str, total_rows: int) -
     non_null = series.dropna()
 
     if inferred_type == "numeric" and not non_null.empty:
-        numeric_raw = pd.to_numeric(non_null, errors="coerce").dropna()
-        inf_count = int(np.isinf(numeric_raw).sum()) if not numeric_raw.empty else 0
-        numeric_vals = numeric_raw[np.isfinite(numeric_raw)]
+        if pd.api.types.is_numeric_dtype(non_null):
+            numeric_raw = non_null
+        else:
+            numeric_raw = pd.to_numeric(non_null, errors="coerce").dropna()
+        inf_mask = np.isinf(numeric_raw) if not numeric_raw.empty else None
+        inf_count = int(inf_mask.sum()) if inf_mask is not None else 0
+        numeric_vals = numeric_raw[~inf_mask] if inf_count > 0 and inf_mask is not None else numeric_raw
         if not numeric_vals.empty:
             q1 = float(numeric_vals.quantile(0.25))
             q3 = float(numeric_vals.quantile(0.75))
@@ -110,10 +115,12 @@ def _compute_column_profile(series: pd.Series, col_name: str, total_rows: int) -
 
     else:
         if not non_null.empty:
-            str_vals = non_null.astype(str)
-            vc = str_vals.value_counts().head(5)
-            raw_unique = int(str_vals.nunique())
-            norm_unique = int(str_vals.str.strip().str.lower().nunique())
+            vc_all = non_null.astype(str).value_counts()
+            vc = vc_all.head(5)
+            raw_unique = int(len(vc_all))
+            norm_unique = int(
+                vc_all.index.to_series().str.strip().str.lower().nunique()
+            )
             inconsistent_variants = max(0, raw_unique - norm_unique)
             high_cardinality = (
                 inferred_type == "categorical"
@@ -148,7 +155,13 @@ def _compute_correlations(
     if len(numeric_cols) < 2:
         return {"columns": numeric_cols, "matrix": {}, "top_pairs": []}
 
-    corr_df = df[numeric_cols].apply(pd.to_numeric, errors="coerce").corr(method="pearson")
+    num_frame = df[numeric_cols]
+    non_num = [c for c in numeric_cols if not pd.api.types.is_numeric_dtype(num_frame[c])]
+    if non_num:
+        num_frame = num_frame.copy()
+        for c in non_num:
+            num_frame[c] = pd.to_numeric(num_frame[c], errors="coerce")
+    corr_df = num_frame.corr(method="pearson")
     matrix: Dict[str, Dict[str, Optional[float]]] = {}
     top_pairs: List[Dict[str, Any]] = []
 
@@ -628,6 +641,8 @@ def get_or_compute_profile(
 
     df = load_dataset_dataframe(dataset, storage=storage, version=version)
     computed = analyze_dataframe_profile(df)
+    del df
+    gc.collect()
 
     # Update DatasetColumn stats_json if profiling the active version
     if version.is_active:
