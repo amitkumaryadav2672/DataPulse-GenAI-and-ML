@@ -1,4 +1,5 @@
 import csv
+import gc
 import importlib.util
 import io
 from itertools import islice
@@ -207,7 +208,8 @@ def parse_and_validate_dataset(
                     engine="calamine",
                     usecols=list(range(col_count)),
                 )
-                df = df.dropna(how="all").reset_index(drop=True)
+                if df.isna().all(axis=1).any():
+                    df = df.dropna(how="all").reset_index(drop=True)
                 if len(df.columns) < col_count:
                     for extra_idx in range(len(df.columns), col_count):
                         df[f"_extra_{extra_idx}"] = None
@@ -439,6 +441,9 @@ def create_dataset_from_upload(
         )
     )
     sync_dataset_columns(db, dataset, df)
+    if row_count >= 50_000:
+        del df
+        gc.collect()
 
     try:
         db.commit()

@@ -7,8 +7,6 @@ import numpy as np
 import pandas as pd
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
-from statsmodels.tsa.ar_model import AutoReg
-from statsmodels.tsa.holtwinters import ExponentialSmoothing, Holt
 
 from app.core.json_utils import sanitize_json_value
 from app.core.time_utils import RESAMPLE_FREQ_MAP, format_period_label
@@ -88,6 +86,8 @@ def _fit_and_predict_naive(
 def _fit_and_predict_exp_smoothing(
     train: pd.Series, steps: int, seasonal_period: int
 ) -> Tuple[np.ndarray, Optional[np.ndarray], Optional[np.ndarray]]:
+    from statsmodels.tsa.holtwinters import ExponentialSmoothing, Holt
+
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         arr = train.to_numpy(dtype=float)
@@ -108,6 +108,8 @@ def _fit_and_predict_exp_smoothing(
 def _fit_and_predict_autoreg(
     train: pd.Series, steps: int
 ) -> Tuple[np.ndarray, Optional[np.ndarray], Optional[np.ndarray]]:
+    from statsmodels.tsa.ar_model import AutoReg
+
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         arr = train.to_numpy(dtype=float)

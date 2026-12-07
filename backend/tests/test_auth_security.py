@@ -2,6 +2,14 @@ from tests.conftest import register_and_login
 
 
 def test_health_endpoint(client):
+    root_resp = client.get("/")
+    assert root_resp.status_code == 200
+    assert root_resp.json()["status"] == "ok"
+
+    api_root_resp = client.get("/api/v1")
+    assert api_root_resp.status_code == 200
+    assert api_root_resp.json()["status"] == "ok"
+
     resp = client.get("/api/v1/health")
     assert resp.status_code == 200
     assert resp.json()["status"] == "ok"

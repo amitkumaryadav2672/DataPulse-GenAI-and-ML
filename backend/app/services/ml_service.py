@@ -1,40 +1,19 @@
+from __future__ import annotations
+
 import io
 import logging
 import time
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-import joblib
 import numpy as np
 import pandas as pd
 from fastapi import HTTPException, status
-from sklearn.cluster import KMeans
-from sklearn.compose import ColumnTransformer
-from sklearn.dummy import DummyClassifier, DummyRegressor
-from sklearn.ensemble import (
-    GradientBoostingClassifier,
-    GradientBoostingRegressor,
-    RandomForestClassifier,
-    RandomForestRegressor,
-)
-from sklearn.impute import SimpleImputer
-from sklearn.linear_model import LinearRegression, LogisticRegression
-from sklearn.metrics import (
-    accuracy_score,
-    confusion_matrix,
-    f1_score,
-    mean_absolute_error,
-    precision_score,
-    r2_score,
-    recall_score,
-    root_mean_squared_error,
-    silhouette_score,
-)
-from sklearn.model_selection import KFold, StratifiedKFold, cross_validate, train_test_split
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
-from sklearn.utils.class_weight import compute_sample_weight
 from sqlalchemy.orm import Session
+
+if TYPE_CHECKING:
+    from sklearn.compose import ColumnTransformer
+    from sklearn.pipeline import Pipeline
 
 from app.core.config import get_settings
 from app.core.database import get_session_factory
@@ -190,6 +169,11 @@ def _split_feature_types(X: pd.DataFrame) -> Tuple[List[str], List[str]]:
 def _build_preprocessor_from_types(
     num_cols: List[str], cat_cols: List[str]
 ) -> ColumnTransformer:
+    from sklearn.compose import ColumnTransformer
+    from sklearn.impute import SimpleImputer
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
     transformers = []
     if num_cols:
         transformers.append(
@@ -303,6 +287,8 @@ def _finite_float(val: Any, default: Optional[float] = 0.0) -> Optional[float]:
 
 
 def _regression_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict[str, Optional[float]]:
+    from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_error
+
     return {
         "mae": _finite_float(mean_absolute_error(y_true, y_pred), default=None),
         "rmse": _finite_float(root_mean_squared_error(y_true, y_pred), default=None),
@@ -311,6 +297,8 @@ def _regression_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict[str, Opt
 
 
 def _classification_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict[str, float]:
+    from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score
+
     return {
         "accuracy": round(float(accuracy_score(y_true, y_pred)), 4),
         "precision": round(float(precision_score(y_true, y_pred, average="weighted", zero_division=0)), 4),
@@ -327,6 +315,8 @@ def _serialize_artifact(
     pipeline: Pipeline,
     storage: StorageService,
 ) -> str:
+    import joblib
+
     buf = io.BytesIO()
     joblib.dump(pipeline, buf)
     raw = buf.getvalue()
@@ -351,6 +341,20 @@ def _execute_training(
     config: Dict[str, Any],
     storage: StorageService,
 ) -> None:
+    from sklearn.cluster import KMeans
+    from sklearn.dummy import DummyClassifier, DummyRegressor
+    from sklearn.ensemble import (
+        GradientBoostingClassifier,
+        GradientBoostingRegressor,
+        RandomForestClassifier,
+        RandomForestRegressor,
+    )
+    from sklearn.linear_model import LinearRegression, LogisticRegression
+    from sklearn.metrics import confusion_matrix, silhouette_score
+    from sklearn.model_selection import KFold, StratifiedKFold, cross_validate, train_test_split
+    from sklearn.pipeline import Pipeline
+    from sklearn.utils.class_weight import compute_sample_weight
+
     task_type = run.task_type
     target_col = run.target_column
     feature_cols = run.feature_columns_json
@@ -926,6 +930,8 @@ def predict_from_model_run(
 
     storage_svc = storage or StorageService()
     try:
+        import joblib
+
         raw_bytes = storage_svc.read_bytes(artifact.storage_key)
         pipeline: Pipeline = joblib.load(io.BytesIO(raw_bytes))
     except Exception as exc:

@@ -42,15 +42,28 @@ function formatErrorDetail(detail) {
   return String(detail);
 }
 
+function buildUnreachableError(cause = null) {
+  return new ApiError(
+    `Unable to reach the backend server at ${API_BASE_URL}. If running on Render Free Tier, the server may be waking up or restarting (~30s)—please wait a moment and try again.`,
+    0,
+    cause
+  );
+}
+
 async function performFetch(path, init) {
+  const method = String(init?.method || "GET").toUpperCase();
   try {
     return await fetch(`${API_BASE_URL}${path}`, init);
   } catch (err) {
-    throw new ApiError(
-      `Unable to reach the backend server at ${API_BASE_URL}. Please ensure the API server is running.`,
-      0,
-      err
-    );
+    if (method === "GET") {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      try {
+        return await fetch(`${API_BASE_URL}${path}`, init);
+      } catch (retryErr) {
+        throw buildUnreachableError(retryErr);
+      }
+    }
+    throw buildUnreachableError(err);
   }
 }
 
@@ -222,12 +235,7 @@ export function apiUpload(path, formData, { onProgress, signal } = {}) {
     };
 
     xhr.onerror = () => {
-      fail(
-        new ApiError(
-          `Unable to reach the backend server at ${API_BASE_URL}. Please ensure the API server is running.`,
-          0
-        )
-      );
+      fail(buildUnreachableError());
     };
 
     xhr.onabort = () => {

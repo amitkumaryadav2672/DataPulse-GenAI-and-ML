@@ -25,6 +25,11 @@ api_router.include_router(reports.router)
 api_router.include_router(evaluations.router)
 
 
+@api_router.get("", tags=["Health"])
+def api_root_status() -> dict[str, str]:
+    return {"status": "ok", "message": "DataPulse API server is running."}
+
+
 @api_router.get("/health", tags=["Health"])
 def health_check(db: Session = Depends(get_db)) -> dict[str, str]:
     try:

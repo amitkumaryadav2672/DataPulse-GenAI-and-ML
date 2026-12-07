@@ -109,3 +109,8 @@ async def safe_unhandled_exception_handler(request: Request, exc: Exception):
 
 
 app.include_router(api_router)
+
+
+@app.get("/", tags=["Health"])
+def root_status() -> dict[str, str]:
+    return {"status": "ok", "message": "DataPulse API server is running."}
